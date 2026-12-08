@@ -62,13 +62,13 @@ perf_event_attr make_lbr_attr(uint64_t sample_period, bool branch_counters, bool
         attr.precise_ip = 3;
         attr.config1 = 3;
     }
-#ifdef PERF_SAMPLE_BRANCH_COUNTERS
+    // PERF_SAMPLE_BRANCH_COUNTERS is an enum constant, not a preprocessor
+    // macro. Keep the #ifdef out so the requested branch_sample_type matches
+    // what the parser expects. If the PMU rejects counters, the caller falls
+    // back to the next candidate.
     if (branch_counters) {
         attr.branch_sample_type |= PERF_SAMPLE_BRANCH_COUNTERS;
     }
-#else
-    (void)branch_counters;
-#endif
     return attr;
 }
 
@@ -100,6 +100,9 @@ bool parse_lbr_sample_record(const perf_event_header *header, bool has_branch_co
     }
 
     if (has_branch_counters) {
+        if (sample.nr > (header->size - offset) / sizeof(cntr)) {
+            return false;
+        }
         for (uint64_t i = 0; i < sample.nr; ++i) {
             cntr counter{};
             if (!read_sample_field(record, header->size, offset, counter)) {
@@ -113,6 +116,10 @@ bool parse_lbr_sample_record(const perf_event_header *header, bool has_branch_co
 
     sample.copied_entries = entries_to_copy;
     return true;
+}
+
+bool valid_perf_record_size(const perf_event_header *header, uint64_t available_bytes) {
+    return header->size >= sizeof(perf_event_header) && header->size <= available_bytes;
 }
 
 void copy_lbr_stack_to_elem(const ParsedLbrSample &sample, LBRElem *elem) {
@@ -247,12 +254,31 @@ int LBR::read(CXLController *controller, LBRElem *elem) {
     int r = 0;
     char *dp = (char *)mp + PAGE_SIZE;
 
-    do {
+    // The lock word can change on every context switch while the target is
+    // running. Bound the retry loop so read() cannot spin forever.
+    constexpr int kMaxSeqlockRetries = 16;
+    for (int retry = 0; retry < kMaxSeqlockRetries; ++retry) {
         this->seq = mp->lock; // explicit copy
         barrier();
         const uint64_t last_head = mp->data_head;
+        barrier();
+
+        if (last_head - this->rdlen > DATA_SIZE) {
+            [[maybe_unused]] const uint64_t dropped = last_head - this->rdlen - DATA_SIZE;
+            SPDLOG_DEBUG("LBR perf ring overflow: dropped {} bytes", dropped);
+            this->rdlen = last_head - DATA_SIZE;
+        }
+
         while (this->rdlen < last_head) {
+            const uint64_t available = last_head - this->rdlen;
             const auto *header = reinterpret_cast<perf_event_header *>(dp + this->rdlen % DATA_SIZE);
+
+            if (!valid_perf_record_size(header, available)) {
+                SPDLOG_DEBUG("invalid LBR record size {} with {} bytes available", header->size, available);
+                r = -1;
+                this->rdlen = last_head;
+                break;
+            }
 
             // printf("read lbr\n");
             switch (header->type) {
@@ -264,7 +290,7 @@ int LBR::read(CXLController *controller, LBRElem *elem) {
                 if (!parse_lbr_sample_record(header, sample_has_branch_counters, sample)) {
                     SPDLOG_DEBUG("invalid LBR sample size: {}", header->size);
                     r = -1;
-                    continue;
+                    break;
                 }
                 if (this->pid == static_cast<int>(sample.pid)) {
                     SPDLOG_DEBUG("pid:{} tid:{} size:{} entries:{} copied:{} cpu:{} timestamp:{} first_from:{:#x} "
@@ -299,9 +325,13 @@ int LBR::read(CXLController *controller, LBRElem *elem) {
             this->rdlen += header->size;
         }
 
-        mp->data_tail = last_head;
+        mp->data_tail = this->rdlen;
         barrier();
-    } while (mp->lock != this->seq);
+
+        if (mp->lock == this->seq) {
+            break;
+        }
+    }
 
     return r;
 }

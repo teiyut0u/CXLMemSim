@@ -22,3 +22,8 @@ README_*
 *.ko
 real_*
 *.so*
+
+.pi/
+paper/
+tmp/
+note/
