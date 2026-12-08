@@ -31,6 +31,10 @@ ModelContext model_ctx[] = {{CPU_MDL_BDX,
                              {
                                  "/sys/bus/event_source/devices/uncore_cha_%u/type",
                              }},
+                            {CPU_MDL_ICX,
+                             {
+                                 "/sys/bus/event_source/devices/uncore_cha_%u/type",
+                             }},
                             {CPU_MDL_SPR,
                              {
                                  "/sys/bus/event_source/devices/uncore_cha_%u/type",
@@ -116,6 +120,9 @@ int Helper::num_of_cpu() {
 
 int Helper::num_of_cha() {
     int ncha = 0;
+    if (this->path.empty()) {
+        return 0;
+    }
     for (; ncha < cpu; ++ncha) {
         char path[100];
         std::sprintf(path, this->path.c_str(), ncha);
@@ -164,6 +171,8 @@ PerfConfig Helper::detect_model(uint32_t model, const std::vector<std::string> &
                 this->perf_conf.cpu[j] = std::make_tuple(name, config, config1);
             }
             this->path = model_ctx[i].perf_conf.path_format_cha_type;
+            this->cha = num_of_cha();
+            SPDLOG_INFO("CHA PMU enabled for CPU model {}: {} instances via {}", model, this->cha, this->path);
             return this->perf_conf;
         }
         i++;

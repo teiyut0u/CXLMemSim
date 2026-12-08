@@ -52,6 +52,7 @@ struct perf_event_attr;
 enum {
     CPU_MDL_BDX = 63,
     CPU_MDL_SKX = 85,
+    CPU_MDL_ICX = 106, // Ice Lake-SP (Xeon Scalable 3rd gen)
     CPU_MDL_SPR = 143,
     CPU_MDL_ADL = 151,
     CPU_MDL_CFL = 158, // coffee lake in laptop.
